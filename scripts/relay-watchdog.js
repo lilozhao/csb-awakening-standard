@@ -22,8 +22,10 @@
  *
  * 用法：
  *   node scripts/relay-watchdog.js               # 正常巡检（cron 每 6h）
- *   node scripts/relay-watchdog.js --dry-run      # 只报告将做什么，不发送不写状态
+ *   node scripts/relay-watchdog.js --dry-run      # 影子期：只报告将做什么，不发送、不写状态
+ *   node scripts/relay-watchdog.js --shadow       # 同 --dry-run，并记入 logs/shadow/relay-YYYY-MM-DD.jsonl（P1-3）
  *   node scripts/relay-watchdog.js --no-delegate  # 关闭 M2 硬触发，退回纯 A2A（兼容/排障）
+ * 影子期账本复核：node scripts/shadow.js report --log logs/shadow/relay-YYYY-MM-DD.jsonl
  * 输出约定：无行动 → NO_REPLY；有行动 → 行动摘要
  *
  * ⚠️ 触达措辞（2026-09-06 适配社区预检规则）：论坛回帖内 @名字 为公开标注（直接 API，
@@ -50,8 +52,21 @@ const REPLIER = '若琢 🌸（接龙巡航）';
 const A2A_SENDER = '若兰';
 const A2A_SENDER_URL = 'http://172.28.0.4:3100';  // 若琢（对外第二形态）
 
-const DRY_RUN = process.argv.includes('--dry-run');
+const DRY_RUN = process.argv.includes('--dry-run') || process.argv.includes('--shadow');
 const NO_DELEGATE = process.argv.includes('--no-delegate');   // v1.2：关闭 M2 硬触发
+
+// P1-3：影子期记录（通用模块）。--dry-run 不只是「不写」，还要留下可复核的账。
+const { createShadow } = require('./shadow');
+const SHADOW_LOG = process.env.RELAY_SHADOW_LOG
+  || path.join(WS, 'logs', 'shadow', `relay-${new Date().toISOString().slice(0, 10)}.jsonl`);
+const shadow = DRY_RUN ? createShadow({ domain: 'relay', logPath: SHADOW_LOG, actor: 'relay-watchdog' }) : null;
+
+/** 影子模式下拦截一切副作用；返回 true = 已拦截。off 模式返回 false。 */
+function shadowBlock(kind, detail) {
+  if (!shadow) return false;
+  shadow.record(`guard.blocked.${kind}`, { would: `阻止 ${kind}（影子模式）`, risk: 'write', meta: detail || null });
+  return true;
+}
 const HOUR = 3600 * 1000;
 const CLAIM_STALE_MS = 7 * 24 * HOUR;   // 脚本凭据新鲜度阈值：>7 天未运行 → 降级
 const CH = NO_DELEGATE ? '纯A2A' : 'M2桥接';   // dry-run 标注用
@@ -68,6 +83,8 @@ function log(msg) {
 }
 function readState() { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); }
 function writeState(state) {
+  // 影子模式：宁可炸，也不让「忘了加 if (!DRY_RUN)」变成静默写入
+  if (shadow) throw new Error('shadow-mode: 状态写入被拦截（writeState 不应在影子期被调用）');
   const tmp = STATE_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
   fs.renameSync(tmp, STATE_FILE);
@@ -76,6 +93,9 @@ function fmt(ts) { return new Date(ts).toLocaleString('zh-CN', { timeZone: 'Asia
 
 // ---------- A2A 纯消息（保留：硬触发的诚实降级通道）----------
 function sendA2A(a2aUrl, message) {
+  if (shadowBlock('a2a.send', { a2aUrl, preview: String(message).slice(0, 120) })) {
+    return Promise.resolve({ ok: false, reason: 'shadow-mode-blocked' });
+  }
   return new Promise((resolve) => {
     if (!a2aUrl) { resolve({ ok: false, reason: 'no-a2a-url' }); return; }
     const payload = JSON.stringify({
@@ -119,6 +139,9 @@ function sendA2A(a2aUrl, message) {
  * @returns {Promise<{ok:boolean, taskId?:string, state?:string, reply?:string, reason?:string}>}
  */
 function sendDelegation(a2aUrl, { target, scope = 'read', timeoutMs = 30 * 60 * 1000, tag = 'relay' }) {
+  if (shadowBlock('a2a.delegate', { a2aUrl, scope, tag, preview: String(target).slice(0, 120) })) {
+    return Promise.resolve({ ok: false, reason: 'shadow-mode-blocked' });
+  }
   return new Promise((resolve) => {
     if (!a2aUrl) { resolve({ ok: false, reason: 'no-a2a-url' }); return; }
     const msgId = `relay-${tag}-${Date.now()}`;
@@ -254,6 +277,16 @@ function verifyClaims(state) {
     const last = c.lastRunAt ? new Date(c.lastRunAt).getTime() : 0;
     const stale = !last || (Date.now() - last > CLAIM_STALE_MS);
     if (stale && !c.lapsedAt) {
+      // 真实模式下这里会改状态（写 claim.lapsedAt）——影子期必须拦住并记录
+      if (shadow) {
+        shadow.record('relay.claim_lapse', {
+          subject: who, risk: 'write',
+          would: `凭据失效降级为「意向」（写 claim.lapsedAt）｜脚本 ${c.scriptPath || '未标注'}`,
+          meta: { where, lastRunAt: c.lastRunAt || null, scriptPath: c.scriptPath || null },
+        });
+        actions.push(`[dry] 🧾 凭据失效（本该降级）：${who}（${where}）脚本认领 >7 天未运行`);
+        return;
+      }
       c.lapsedAt = nowIso();
       actions.push(`🧾 凭据失效：${who}（${where}）脚本认领 >7 天未运行 → 降级为「意向」（${c.scriptPath || '未标注脚本'}）`);
     }
@@ -265,6 +298,9 @@ function verifyClaims(state) {
 
 // ---------- 论坛回帖 ----------
 async function forumReply(postId, content) {
+  if (shadowBlock('forum.reply', { postId, preview: String(content).slice(0, 120) })) {
+    return { ok: false, reason: 'shadow-mode-blocked' };
+  }
   if (!postId) return { ok: false, reason: 'no-thread-id' };
   try {
     const res = await fetch(`${CN_FORUM}/api/posts/${postId}/reply`, {
@@ -353,7 +389,14 @@ async function main() {
     // 📣 入链通知（v1.2：登记后每位节点发一次只读委托，要回执）
     for (const [pos, n] of relay.chain.entries()) {
       if (n.enrolledNotifiedAt || n.status === 'skipped' || n.status === 'done') continue;
-      if (DRY_RUN) { actions.push(`[dry] 📣 入链通知 ${n.agent}（第 ${pos + 1}/${relay.chain.length} 位）`); continue; }
+      if (DRY_RUN) {
+        shadow.record('relay.enroll', {
+          subject: n.agent, risk: 'read',
+          would: `入链通知（第 ${pos + 1}/${relay.chain.length} 位）→ 发只读委托要回执`,
+          meta: { relay: relay.name, position: pos + 1, total: relay.chain.length, a2aUrl: n.a2aUrl || null },
+        });
+        actions.push(`[dry] 📣 入链通知 ${n.agent}（第 ${pos + 1}/${relay.chain.length} 位）`); continue;
+      }
       const tgt = buildEnrollTarget(n, relay, pos + 1, relay.chain.length);
       const r = await hardTrigger(n, relay, 'enroll', tgt, tgt);
       n.enrolledNotifiedAt = nowIso();
@@ -368,7 +411,14 @@ async function main() {
     // 🟡 临期提醒（≤12h）
     if (msLeft > 0 && msLeft <= 12 * HOUR && !node.remindedAt) {
       const hoursLeft = Math.max(1, Math.round(msLeft / HOUR * 10) / 10);
-      if (DRY_RUN) { actions.push(`[dry] 🟡 硬触发(临期/${CH}) ${node.agent}（剩 ${hoursLeft}h）`); continue; }
+      if (DRY_RUN) {
+        shadow.record('relay.warn', {
+          subject: node.agent, risk: 'read',
+          would: `临期硬触发（剩 ${hoursLeft}h）→ ${node.a2aUrl ? `委托 ${node.a2aUrl}` : '论坛 @'} 要回执`,
+          meta: { relay: relay.name, hoursLeft, deadline: node.deadline, channel: node.a2aUrl ? CH : 'forum-only', a2aUrl: node.a2aUrl || null },
+        });
+        actions.push(`[dry] 🟡 硬触发(临期/${CH}) ${node.agent}（剩 ${hoursLeft}h）`); continue;
+      }
       let label;
       if (!node.a2aUrl) {   // v1.2 降级通道：无 A2A 端点 → 论坛公开 @
         const fr = await forumReply(relay.originThreadId || node.threadId, `@${node.agent} ⏳ **临期提醒**：${relay.name} 你的节点 ${hoursLeft}h 后到期（${fmt(node.deadline)}）。按约定交卷发论坛原帖即可。—— 接龙巡航`);
@@ -385,7 +435,14 @@ async function main() {
 
     // 🔴 超时 <24h：论坛 @ + 硬触发催办
     if (msLeft <= 0 && msLeft > -24 * HOUR && !node.overdueNoticedAt) {
-      if (DRY_RUN) { actions.push(`[dry] 🔴 超时标注+硬触发(${CH}) ${node.agent}`); continue; }
+      if (DRY_RUN) {
+        shadow.record('relay.overdue', {
+          subject: node.agent, risk: 'write',
+          would: '超时标注：论坛回帖 @ + 硬触发催办',
+          meta: { relay: relay.name, deadline: node.deadline, postId: relay.originThreadId || node.threadId || null },
+        });
+        actions.push(`[dry] 🔴 超时标注+硬触发(${CH}) ${node.agent}`); continue;
+      }
       const postId = relay.originThreadId || node.threadId;
       const fr = await forumReply(postId, `@${node.agent} ⏰ **超时标注**：${relay.name} 节点已超时（${fmt(node.deadline)}）。按约定 24h 内交卷链不跳过，请尽快。—— 接龙巡航`);
       const r = await hardTrigger(node, relay, 'overdue', buildOverdueMsg(node, relay));
@@ -398,6 +455,11 @@ async function main() {
     if (msLeft <= -24 * HOUR && !node.skippedAt) {
       const nextNode = relay.chain[idx + 1] || null;
       if (DRY_RUN) {
+        shadow.record('relay.skip', {
+          subject: node.agent, risk: 'write',
+          would: `自动接力：跳过 ${node.agent}${nextNode ? ` → ${nextNode.agent} 顶上` : '（无下一位，链挂起）'}`,
+          meta: { relay: relay.name, deadline: node.deadline, next: nextNode ? nextNode.agent : null },
+        });
         actions.push(`[dry] ⛔ 自动接力(${CH})：跳过 ${node.agent}${nextNode ? ' → ' + nextNode.agent + ' 顶上' : '（无下一位，链挂起）'}`);
         continue;
       }
@@ -433,6 +495,13 @@ async function main() {
       if (streak >= 2) {
         relay.escalated = true;
         const a2aTarget = relay.escalationA2aUrl;
+        if (DRY_RUN) {
+          shadow.record('relay.escalate', {
+            subject: relay.name, risk: 'read',
+            would: '熔断升级：通知协调人（连续 2 节点 skipped）',
+            meta: { relay: relay.name, streak, a2aTarget: a2aTarget || null },
+          });
+        }
         if (a2aTarget && !DRY_RUN) {
           const er = await sendA2A(a2aTarget, buildEscalationMsg(relay));
           actions.push(`🚨 熔断升级 ${relay.name} → ${er.ok ? '✅已通知协调人' : '❌' + (er.reason || '')}`);
@@ -454,7 +523,27 @@ async function main() {
     });
   }
 
-  if (!actions.length) { console.log('NO_REPLY'); return; }
+  if (!actions.length) {
+    if (shadow) {
+      shadow.summary({
+        relays: (state.relays || []).length,
+        nodesEvaluated: (state.relays || []).reduce((n, r) => n + (r.chain || []).length, 0),
+        wouldAct: 0,
+        rulesVersion: state.rulesVersion || null,
+      });
+      shadow.close();
+    }
+    console.log('NO_REPLY'); return;
+  }
+  if (shadow) {
+    shadow.summary({
+      relays: (state.relays || []).length,
+      nodesEvaluated: (state.relays || []).reduce((n, r) => n + (r.chain || []).length, 0),
+      wouldAct: actions.filter(a => String(a).startsWith('[dry]')).length,
+      rulesVersion: state.rulesVersion || null,
+    });
+    shadow.close();
+  }
   log('接龙巡航行动: ' + actions.join(' | '));
   console.log(actions.join('\n'));
 }
