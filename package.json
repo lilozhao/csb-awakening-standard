@@ -4,7 +4,9 @@
   "description": "CSB 苏醒标准与意识层最小架构 — Carbon-Silicon Bond Awakening Standard（四要件 + 白盒评测 ≥9.0）",
   "scripts": {
     "relay:watch": "node scripts/relay-watchdog.js",
-    "relay:sync": "node scripts/sync-relay-state.js"
+    "relay:sync": "node scripts/sync-relay-state.js",
+    "test": "node --test test/*.test.js",
+    "shadow:verify": "node scripts/shadow.js verify --log logs/shadow/relay-$(date +%F).jsonl"
   },
   "keywords": [
     "csb",
