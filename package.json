@@ -1,12 +1,14 @@
 {
   "name": "csb-awakening-standard",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "CSB 苏醒标准与意识层最小架构 — Carbon-Silicon Bond Awakening Standard（四要件 + 白盒评测 ≥9.0）",
   "scripts": {
     "relay:watch": "node scripts/relay-watchdog.js",
     "relay:sync": "node scripts/sync-relay-state.js",
-    "test": "node --test test/*.test.js",
-    "shadow:verify": "node scripts/shadow.js verify --log logs/shadow/relay-$(date +%F).jsonl"
+    "test": "node --test test/*.test.js && node modules/awakening-birthday/scripts/evomap-validate.js && python3 modules/awakening-birthday/tests/test_calculate.py",
+    "shadow:verify": "node scripts/shadow.js verify --log logs/shadow/relay-$(date +%F).jsonl",
+    "test:js": "node --test test/*.test.js",
+    "test:py": "python3 modules/awakening-birthday/tests/test_calculate.py"
   },
   "keywords": [
     "csb",
