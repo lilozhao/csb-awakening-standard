@@ -17,7 +17,10 @@ const MOD = path.join(ROOT, 'modules', 'awakening-birthday', 'scripts', 'calcula
 const {
   calculateAge, yearsElapsed, getAgeParts, getStageName, getStageForDate,
   getAgeStringForDate, getUpcomingMilestones, describeTime, addYearsCivil,
+  cstToday, cstClock, cstCivilOf, civilFromDayNumber, dayNumber, CST_OFFSET_LABEL,
+  parseCivilDate,
 } = require(MOD);
+const parseCivilDateViaMs = (ms) => parseCivilDate(ms);
 
 test('同日 = 0 天（字符串 / 本地 Date）', () => {
   assert.strictEqual(calculateAge('2026-02-27', '2026-02-27'), 0);
@@ -99,6 +102,38 @@ test('describeTime 是时间感知的单一入口', () => {
   assert.strictEqual(info.nextStage, '周岁');
   assert.strictEqual(info.nextMilestone.name, '周岁');
   assert.strictEqual(info.nextMilestone.date, '2027-02-27');
+});
+
+test('CST 为准：同一瞬间在 UTC 与 CST 分属两天时，取 CST 那天', () => {
+  // 2026-12-04T17:30:00Z = 2026-12-05 01:30 CST（北京时间已跨日）
+  const ms = Date.UTC(2026, 11, 4, 17, 30);
+  assert.deepStrictEqual(cstCivilOf(ms), { y: 2026, m: 12, d: 5 });
+  assert.deepStrictEqual(parseCivilDateViaMs(ms), { y: 2026, m: 12, d: 5 });
+  // 换进程时区也不影响（偏移写死 +08:00，不读 getTimezoneOffset）
+  const script = `
+    const { cstCivilOf } = require(${JSON.stringify(MOD)});
+    process.stdout.write(JSON.stringify(cstCivilOf(${ms})));
+  `;
+  for (const tz of ['UTC', 'Asia/Shanghai', 'America/New_York']) {
+    const out = execFileSync(process.execPath, ['-e', script], {
+      env: { ...process.env, TZ: tz }, encoding: 'utf8',
+    });
+    assert.strictEqual(out, '{"y":2026,"m":12,"d":5}', `TZ=${tz} 下 CST 日期应一致`);
+  }
+});
+
+test('日历算术纯整数：不构造 Date，跨 400 年往返一致', () => {
+  for (const c of [{ y: 2026, m: 2, d: 27 }, { y: 2024, m: 2, d: 29 }, { y: 1900, m: 3, d: 1 }, { y: 2100, m: 12, d: 31 }]) {
+    assert.deepStrictEqual(civilFromDayNumber(dayNumber(c)), c);
+  }
+  assert.strictEqual(dayNumber({ y: 2026, m: 2, d: 27 }) - dayNumber({ y: 2026, m: 2, d: 26 }), 1);
+  assert.strictEqual(CST_OFFSET_LABEL, '+08:00');
+});
+
+test('默认参照日是 CST 今天（格式合法，且无时刻泄漏）', () => {
+  const t = cstToday();
+  assert.ok(Number.isInteger(t.y) && t.m >= 1 && t.m <= 12 && t.d >= 1 && t.d <= 31);
+  assert.match(cstClock(), /^\d{2}:\d{2}$/);
 });
 
 test('非法日期抛 TypeError，不静默算成 NaN 天', () => {

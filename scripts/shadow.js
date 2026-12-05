@@ -30,6 +30,7 @@
  *   node scripts/shadow.js tail   --log logs/shadow/relay.jsonl [-n 20]
  */
 'use strict';
+const { cstNow } = require('../lib/cst');
 
 const fs = require('fs');
 const path = require('path');
@@ -156,7 +157,7 @@ function createShadow(opts = {}) {
   const logPath = opts.logPath || null;
   const runId = opts.runId || genRunId();
   const actor = opts.actor || process.env.SHADOW_ACTOR || 'unknown';
-  const nowFn = opts.now || (() => new Date().toISOString());
+  const nowFn = opts.now || (() => cstNow());
   const shadowing = mode === MODE.SHADOW;
 
   if (shadowing && !logPath) throw new Error('shadow: logPath 必填（影子模式必须有可复核的日志）');

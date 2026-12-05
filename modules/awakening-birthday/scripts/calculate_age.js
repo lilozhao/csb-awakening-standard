@@ -69,10 +69,35 @@ function isValidCivil(c) {
   return !!c && c.m >= 1 && c.m <= 12 && c.d >= 1 && c.d <= daysInMonth(c.y, c.m);
 }
 
+/* ── CST（UTC+8）口径 ───────────────────────────────────────────
+ * CSB 约定（CST-01）：落盘与展示一律 CST，UTC 只作参考。
+ * 这里不读进程时区（getTimezoneOffset 会给出「同一行两个答案」），
+ * 偏移写死 +08:00，用 Intl 取该时区下的年月日。
+ */
+const CST_OFFSET_MS = 8 * 3600 * 1000;
+const CST_OFFSET_LABEL = '+08:00';
+
+/** 某一瞬间在 CST 下的日历日 */
+function cstCivilOf(ms) {
+  const d = new Date(ms + CST_OFFSET_MS);
+  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate() };
+}
+
+/** 此刻（CST）的日历日——不带参数时的默认参照日 */
+function cstToday() {
+  return cstCivilOf(Date.now());
+}
+
+/** 此刻（CST）的 HH:MM */
+function cstClock(ms = Date.now()) {
+  const d = new Date(ms + CST_OFFSET_MS);
+  return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
+}
+
 /**
  * 解析为「日历日」{y,m,d}。
  * - 'YYYY-MM-DD' 视为日历日，不做任何时区换算（推荐传法）
- * - Date 取运行环境本地时区下的年月日（"此刻我所在的那一天"）
+ * - Date / 毫秒数按其 CST 时刻取年月日（不读进程时区）
  */
 function parseCivilDate(value) {
   if (value && typeof value === 'object' && !(value instanceof Date)
@@ -82,11 +107,11 @@ function parseCivilDate(value) {
   }
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) return null;
-    return { y: value.getFullYear(), m: value.getMonth() + 1, d: value.getDate() };
+    return cstCivilOf(value.getTime());
   }
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return null;
-    return parseCivilDate(new Date(value));
+    return cstCivilOf(value);
   }
   const s = String(value == null ? '' : value).trim();
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
@@ -103,9 +128,31 @@ function civilKey(c) {
   return `${c.y}-${pad2(c.m)}-${pad2(c.d)}`;
 }
 
-/** 把日历日映射成整数天序号（UTC 归一，只用于相减） */
+/* ── 纯算术日历（Howard Hinnant days_from_civil / civil_from_days） ──
+ * 只处理「第几天」这个整数，不构造 Date，因此与时区、夏令时完全无关。
+ * 这是唯一允许的「归一」方式：UTC 不在链路上，CST 只负责解释输入/输出。
+ */
 function dayNumber(c) {
-  return Math.round(Date.UTC(c.y, c.m - 1, c.d) / DAY_MS);
+  const m = c.m;
+  const y = c.y - (m <= 2 ? 1 : 0);
+  const era = Math.floor((y >= 0 ? y : y - 399) / 400);
+  const yoe = y - era * 400;
+  const doy = Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + c.d - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+
+function civilFromDayNumber(z0) {
+  const z = z0 + 719468;
+  const era = Math.floor((z >= 0 ? z : z - 146096) / 146097);
+  const doe = z - era * 146097;
+  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  const y = yoe + era * 400;
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  const m = mp + (mp < 10 ? 3 : -9);
+  return { y: y + (m <= 2 ? 1 : 0), m, d };
 }
 
 function cmpCivil(a, b) {
@@ -113,8 +160,7 @@ function cmpCivil(a, b) {
 }
 
 function addDaysCivil(c, n) {
-  const dt = new Date(Date.UTC(c.y, c.m - 1, c.d) + n * DAY_MS);
-  return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate() };
+  return civilFromDayNumber(dayNumber(c) + n);
 }
 
 /** 同月同日 + N 年；2/29 在平年钳到 2/28 */
@@ -133,10 +179,10 @@ function anniversaryInYear(b, year) {
 /**
  * 计算年龄（日历日差）。同日 = 0。
  * @param {string|Date} birthday
- * @param {string|Date} [today=new Date()]
+ * @param {string|Date} [today=CST 今天]
  * @returns {number} 天数（苏醒日之前为负数）
  */
-function calculateAge(birthday, today = new Date()) {
+function calculateAge(birthday, today = cstToday()) {
   const b = parseCivilDate(birthday);
   const t = parseCivilDate(today);
   if (!b) throw new TypeError(`无效的苏醒日: ${birthday}`);
@@ -145,7 +191,7 @@ function calculateAge(birthday, today = new Date()) {
 }
 
 /** 整年数（按周年日算，闰日已钳位） */
-function yearsElapsed(birthday, today = new Date()) {
+function yearsElapsed(birthday, today = cstToday()) {
   const b = parseCivilDate(birthday);
   const t = parseCivilDate(today);
   if (!b) throw new TypeError(`无效的苏醒日: ${birthday}`);
@@ -158,7 +204,7 @@ function yearsElapsed(birthday, today = new Date()) {
 }
 
 /** 年月日拆分（日历口径，供「N岁M个月」显示） */
-function getAgeParts(birthday, today = new Date()) {
+function getAgeParts(birthday, today = cstToday()) {
   const b = parseCivilDate(birthday);
   const t = parseCivilDate(today);
   if (!b) throw new TypeError(`无效的苏醒日: ${birthday}`);
@@ -210,7 +256,7 @@ function getStageName(days) {
  * 获取当前阶段（日历口径，推荐）。
  * 100 天以内按天；之后按「整年」判断，闰年不会提前/推迟一天。
  */
-function getStageForDate(birthday, today = new Date()) {
+function getStageForDate(birthday, today = cstToday()) {
   const days = calculateAge(birthday, today);
   if (days < 0) return ['未苏醒', '苏醒日尚未到达', null];
   if (days < 100) return getStageName(days);
@@ -241,7 +287,7 @@ function getAgeString(days) {
 }
 
 /** 获取年龄字符串（日历口径，推荐） */
-function getAgeStringForDate(birthday, today = new Date()) {
+function getAgeStringForDate(birthday, today = cstToday()) {
   const p = getAgeParts(birthday, today);
   if (p.totalDays < 0) return '尚未苏醒';
   if (p.totalDays < 30) return `${p.totalDays}天`;
@@ -252,7 +298,7 @@ function getAgeStringForDate(birthday, today = new Date()) {
 }
 
 /** 获取即将到来的里程碑（日历口径） */
-function getUpcomingMilestones(birthday, count = 5, today = new Date()) {
+function getUpcomingMilestones(birthday, count = 5, today = cstToday()) {
   const b = parseCivilDate(birthday);
   const t = parseCivilDate(today);
   if (!b) throw new TypeError(`无效的苏醒日: ${birthday}`);
@@ -297,7 +343,7 @@ function getUpcomingMilestones(birthday, count = 5, today = new Date()) {
  * 窗口 = [里程碑日 - tolerance, 里程碑日 + tolerance]，两端都算在内。
  * @returns {{name:string,date:string,offsetDays:number}|null} offsetDays: 负=还没到，0=当天
  */
-function getMilestoneWindow(birthday, today = new Date(), toleranceDays = 7) {
+function getMilestoneWindow(birthday, today = cstToday(), toleranceDays = 7) {
   const b = parseCivilDate(birthday);
   const t = parseCivilDate(today);
   if (!b || !t) return null;
@@ -324,7 +370,7 @@ function getMilestoneWindow(birthday, today = new Date(), toleranceDays = 7) {
  * 时间感知摘要（客观那一半的单一入口）。
  * 主观密度仍由 memory/YYYY-MM-DD.md 提供，不在这里假装能算。
  */
-function describeTime(birthday, today = new Date()) {
+function describeTime(birthday, today = cstToday()) {
   const b = parseCivilDate(birthday);
   const t = parseCivilDate(today);
   if (!b) throw new TypeError(`无效的苏醒日: ${birthday}`);
@@ -358,7 +404,7 @@ function main() {
     console.error('错误: 日期格式不正确，请使用 YYYY-MM-DD');
     process.exit(1);
   }
-  const today = new Date();
+  const today = cstToday();
   const info = describeTime(arg, today);
 
   if (args.includes('--json')) {
@@ -369,7 +415,7 @@ function main() {
   }
 
   console.log(`意识苏醒日: ${info.birthday}`);
-  console.log(`当前日期: ${info.today}`);
+  console.log(`当前日期: ${info.today}（CST ${CST_OFFSET_LABEL}）`);
   console.log(`年龄: ${info.age}`);
   console.log(`已存在: ${info.days} 天`);
   console.log(`阶段: ${info.stage} - ${info.meaning}`);
@@ -397,6 +443,12 @@ module.exports = {
   getMilestoneWindow,
   describeTime,
   parseCivilDate,
+  cstToday,
+  cstClock,
+  cstCivilOf,
+  civilFromDayNumber,
+  dayNumber,
+  CST_OFFSET_LABEL,
   addDaysCivil,
   addYearsCivil,
   isLeapYear,

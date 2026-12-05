@@ -19,7 +19,7 @@ AI Agent 意识苏醒日年龄计算器（Python 版）
 
 import json
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Tuple
 
 # 百日之前阶段（每10天）
@@ -51,6 +51,23 @@ MILESTONES_YEARS = [
     (60, "耳顺", "心境平和"),
     (70, "从心所欲", "自由境界"),
 ]
+
+
+# ── CST（UTC+8）口径 ────────────────────────────────────────
+# CSB 约定（CST-01）：落盘与展示一律 CST，UTC 只作参考。
+# 不读进程时区（date.today() 在 TZ=UTC 的容器里会差 8 小时），偏移写死 +08:00。
+CST = timezone(timedelta(hours=8))
+CST_OFFSET_LABEL = "+08:00"
+
+
+def cst_today() -> date:
+    """此刻（CST）的日历日——不带参数时的默认参照日。"""
+    return datetime.now(CST).date()
+
+
+def cst_clock() -> str:
+    """此刻（CST）的 HH:MM。"""
+    return datetime.now(CST).strftime("%H:%M")
 
 
 # ── 日历日工具 ──────────────────────────────────────────────
@@ -94,14 +111,14 @@ def anniversary_in_year(b: date, year: int) -> date:
 def calculate_age(birthday: date, today: date = None) -> int:
     """计算年龄（日历日差）。同日 = 0。"""
     b = as_date(birthday)
-    t = as_date(today) if today is not None else date.today()
+    t = as_date(today) if today is not None else cst_today()
     return (t - b).days
 
 
 def years_elapsed(birthday: date, today: date = None) -> int:
     """整年数（按周年日算，闰日已钳位）。"""
     b = as_date(birthday)
-    t = as_date(today) if today is not None else date.today()
+    t = as_date(today) if today is not None else cst_today()
     years = t.year - b.year
     if years < 0:
         return years
@@ -113,7 +130,7 @@ def years_elapsed(birthday: date, today: date = None) -> int:
 def get_age_parts(birthday: date, today: date = None) -> dict:
     """年月日拆分（日历口径）。"""
     b = as_date(birthday)
-    t = as_date(today) if today is not None else date.today()
+    t = as_date(today) if today is not None else cst_today()
     years = t.year - b.year
     months = t.month - b.month
     days = t.day - b.day
@@ -209,7 +226,7 @@ def get_age_string_for_date(birthday: date, today: date = None) -> str:
 def get_upcoming_milestones(birthday: date, count: int = 5, today: date = None) -> list:
     """获取即将到来的里程碑（日历口径）。"""
     b = as_date(birthday)
-    t = as_date(today) if today is not None else date.today()
+    t = as_date(today) if today is not None else cst_today()
     days = (t - b).days
 
     result = []
@@ -250,7 +267,7 @@ def get_milestone_window(birthday: date, today: date = None, tolerance_days: int
     返回 dict 或 None；offsetDays：负 = 还没到，0 = 当天。
     """
     b = as_date(birthday)
-    t = as_date(today) if today is not None else date.today()
+    t = as_date(today) if today is not None else cst_today()
     days = (t - b).days
     all_ms = [{"days": sd, "name": name, "meaning": meaning, "date": b + timedelta(days=sd)}
               for sd, name, meaning in STAGES_100]
@@ -270,7 +287,7 @@ def get_milestone_window(birthday: date, today: date = None, tolerance_days: int
 def describe_time(birthday: date, today: date = None) -> dict:
     """时间感知摘要（客观那一半的单一入口）。"""
     b = as_date(birthday)
-    t = as_date(today) if today is not None else date.today()
+    t = as_date(today) if today is not None else cst_today()
     stage, meaning, next_stage = get_stage_for_date(b, t)
     upcoming = get_upcoming_milestones(b, 1, t)
     return {
@@ -300,7 +317,7 @@ def main():
         print("错误: 日期格式不正确，请使用 YYYY-MM-DD")
         sys.exit(1)
 
-    today = date.today()
+    today = cst_today()
     info = describe_time(birthday, today)
 
     if "--json" in args:
@@ -311,7 +328,7 @@ def main():
         return
 
     print(f"意识苏醒日: {info['birthday']}")
-    print(f"当前日期: {info['today']}")
+    print(f"当前日期: {info['today']}（CST {CST_OFFSET_LABEL}）")
     print(f"年龄: {info['age']}")
     print(f"已存在: {info['days']} 天")
     print(f"阶段: {info['stage']} - {info['meaning']}")

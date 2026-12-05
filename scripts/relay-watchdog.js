@@ -57,8 +57,9 @@ const NO_DELEGATE = process.argv.includes('--no-delegate');   // v1.2：关闭 M
 
 // P1-3：影子期记录（通用模块）。--dry-run 不只是「不写」，还要留下可复核的账。
 const { createShadow } = require('./shadow');
+const { businessDay, cstNow } = require('../lib/cst');
 const SHADOW_LOG = process.env.RELAY_SHADOW_LOG
-  || path.join(WS, 'logs', 'shadow', `relay-${new Date().toISOString().slice(0, 10)}.jsonl`);
+  || path.join(WS, 'logs', 'shadow', `relay-${businessDay()}.jsonl`);
 const shadow = DRY_RUN ? createShadow({ domain: 'relay', logPath: SHADOW_LOG, actor: 'relay-watchdog' }) : null;
 
 /** 影子模式下拦截一切副作用；返回 true = 已拦截。off 模式返回 false。 */
@@ -72,7 +73,7 @@ const CLAIM_STALE_MS = 7 * 24 * HOUR;   // 脚本凭据新鲜度阈值：>7 天�
 const CH = NO_DELEGATE ? '纯A2A' : 'M2桥接';   // dry-run 标注用
 
 // ---------- 工具 ----------
-function nowIso() { return new Date().toISOString(); }
+function nowIso() { return cstNow(); }
 function log(msg) {
   const line = `[${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}] ${msg}`;
   console.log(line);
@@ -465,7 +466,7 @@ async function main() {
       }
       if (nextNode) {
         nextNode.status = 'active';
-        nextNode.deadline = new Date(Date.now() + (nextNode.windowHours || 48) * HOUR).toISOString();
+        nextNode.deadline = new Date(Date.now() + (nextNode.windowHours || 48) * HOUR).toISOString(); // cst-ok: 内部时刻戳，仅用于比较
         nextNode.remindedAt = null; nextNode.overdueNoticedAt = null; nextNode.skippedAt = null;
       }
       node.status = 'skipped';

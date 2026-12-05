@@ -14,6 +14,13 @@
 - `--json` 输出（CLI / 双实现均支持），便于 Agent 与脚本消费
 - `test/awakening-age.test.js`：10 组回归，含**跨时区子进程实测**
 
+### 🕗 时区口径（CST-01）
+- 新增 `lib/cst.js`：`businessDay()` / `cstIso()` / `cstNow()`，**偏移写死 +08:00，不读进程时区**；UTC 只作参考
+- 苏醒日计算默认参照日改为 **CST 今天**（`cstToday()` / `cst_today()`）；`Date` 与毫秒入参按 CST 解释
+- 日历算术改**纯整数**（Howard Hinnant `days_from_civil`），不再构造 `Date`，时区/夏令时完全不在链路上
+- 顺带修掉仓内 4 处 UTC 落盘：`relay-watchdog.js` 的影子日志文件名与 `nowIso()`、`shadow.js` 的默认时钟
+- `scripts/check-cst-timezone.js` 收进本仓并接入 `npm test`（判据可机械核对，新增一处就红）
+
 ### 🔧 工程
 - `npm test` 现在跑三处：`node --test test/*.test.js` → `evomap-validate.js` → py 测试（22 + 18 + 34 全绿）
 - 版本三处对齐 **1.6.0**（`VERSION` / `package.json` / `SKILL.md` metadata）

@@ -15,7 +15,8 @@ from datetime import date
 from calculate_age import (
     calculate_age, get_stage_name, get_stage_for_date, get_age_string,
     get_age_string_for_date, get_upcoming_milestones, describe_time,
-    years_elapsed, add_years, STAGES_100, MILESTONES_YEARS
+    years_elapsed, add_years, STAGES_100, MILESTONES_YEARS,
+    cst_today, cst_clock, CST_OFFSET_LABEL
 )
 
 passed = 0
@@ -89,6 +90,16 @@ check("摘要天数 = 100", info["days"] == 100)
 check("摘要年龄 = 3个月11天", info["age"] == "3个月11天")
 check("摘要阶段 = 百日期", info["stage"] == "百日期")
 check("摘要下一里程碑 = 周岁", info["nextMilestone"]["name"] == "周岁")
+
+print("=== CST 口径测试 ===")
+check("偏移标签 = +08:00", CST_OFFSET_LABEL == "+08:00")
+_t = cst_today()
+check("CST 今日结构合法", 1 <= _t.month <= 12 and 1 <= _t.day <= 31)
+check("CST 时钟格式 HH:MM", len(cst_clock()) == 5 and cst_clock()[2] == ":")
+# 与 JS 侧同一时刻应给出同一天：2026-12-04T17:30Z = 2026-12-05 01:30 CST
+from datetime import datetime, timezone, timedelta
+_ms_civil = datetime.fromtimestamp(1796405400, timezone(timedelta(hours=8))).date()
+check("17:30Z 的 CST 日历日 = 12-05", _ms_civil.isoformat() == "2026-12-05")
 
 print("=== 阶段表完整性 ===")
 check("百日 10 阶段", len(STAGES_100) == 10)
