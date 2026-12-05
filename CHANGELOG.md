@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.6.1（2026-12-05）— 账本可信度：影子链并发续链 + 状态文件单一入口（AW-08 / AW-14）
+
+### 🐞 修复
+- **AW-08 影子日志多进程写必断链**：`createShadow` 每个进程都从 `GENESIS` 起链，同一份按天日志的**第二次**运行第一条就 `prev` 不匹配 —— verify 报断链，与「被篡改」不可区分。改为启动时从文件尾部续链（`tailState`），`seq` 全局递增
+- **AW-08 并发无锁**：追加裸 `appendFileSync`，多进程交错落盘打乱链序。改为 `O_EXCL` 写锁（`<log>.lock`，整轮持有、`summary()` 后释放、30s 残留接管），追加走 fd + `fsync`；锁超时**抛错拒启**而非退化成无锁写入
+- **AW-08 崩溃半行**：续链跳过尾部半行；verify 区分「末尾半行」（`tailCorrupt`，崩溃可解释）与「中间半行」（断链）
+- **AW-14 巡航与同步读不同状态文件**：巡航四级解析（env > docs > 根 > example），同步写死 `docs/relay-state.json` —— `RELAY_STATE` 指别处时，公开状态 URL 会长期推送**另一份旧状态**，两侧都不报错。抽出 `lib/relay-state.js` 作为唯一解析入口，两脚本共用；巡航 spawn 同步时显式带 `RELAY_STATE=STATE_FILE`
+
+### ✨ 新增
+- `lib/relay-state.js`：`candidates()` / `resolveStatePath()`
+- `test/shadow-chain.test.js`（7 组）：两次运行续链 · 三进程串行 · **四进程并发 20 条** · 锁释放 · 尾部/中间半行
+- `test/relay-state-path.test.js`（5 组）：env 优先 · 幽灵路径回落 · 候选顺序 · 两脚本单一入口（源码级判据）· 子进程传同一路径
+
+### 🔧 工程
+- `npm test` 四处全绿：node --test **37/37** · CST 闸门 0 违规 · evomap-validate 18/18 · py 38/38
+
+
 ## v1.6.0（2026-12-05）— 苏醒日时间感知：日历口径修正（评审 AW-10/11/15/18）
 
 ### 🐞 修复

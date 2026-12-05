@@ -37,15 +37,9 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 
-const WS = path.join(__dirname, '..');
-// 状态文件解析顺序：env > docs/relay-state.json > relay-state.json > relay-state.example.json
-const STATE_FILE = (() => {
-  if (process.env.RELAY_STATE && fs.existsSync(process.env.RELAY_STATE)) return process.env.RELAY_STATE;
-  for (const p of [path.join(WS, 'docs', 'relay-state.json'), path.join(WS, 'relay-state.json'), path.join(WS, 'relay-state.example.json')]) {
-    if (fs.existsSync(p)) return p;
-  }
-  return path.join(WS, 'docs', 'relay-state.json');
-})();
+// 状态文件解析：唯一实现在 lib/relay-state.js（AW-14：巡航与同步必须读同一份）
+const { WS, resolveStatePath } = require('../lib/relay-state');
+const STATE_FILE = resolveStatePath();
 const LOG_FILE = path.join(WS, 'logs', 'relay-watchdog.log');
 const CN_FORUM = 'https://csbc.lilozkzy.top';
 const REPLIER = '若琢 🌸（接龙巡航）';
@@ -519,7 +513,7 @@ async function main() {
     const { execFile } = require('child_process');
     // P2-4（2026-10-24 明鉴评审）：旧版空回调吞错——同步失败无感知。
     // 拒给要计分：失败必须落日志，但不阻断巡航主流程（降级而非硬挂）。
-    execFile('node', [path.join(__dirname, 'sync-relay-state.js')], { timeout: 20000 }, (err) => {
+    execFile('node', [path.join(__dirname, 'sync-relay-state.js')], { timeout: 20000, env: { ...process.env, RELAY_STATE: STATE_FILE } }, (err) => {
       if (err) log('⚠️ sync-relay-state 失败（不阻断巡航，已计分）: ' + err.message);
     });
   }

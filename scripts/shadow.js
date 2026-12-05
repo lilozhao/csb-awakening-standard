@@ -74,6 +74,58 @@ function readLog(logPath) {
   return out;
 }
 
+/** 同步睡（不占 CPU，也不引入 async） */
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * 日志写锁（AW-08）：同一天里巡航、定时任务、手动补跑可能同时写一份影子日志。
+ * 没有锁时两个进程各自从「自己内存里的 prev」续写，落盘顺序一交错，
+ * 哈希链就断——而断链看起来和「日志被篡改」一模一样，等于自己造假证据。
+ * 用 O_EXCL 建 lock；30s 未释放视为残留（进程被杀），接管。
+ */
+function acquireLock(lockPath, timeoutMs = 8000) {
+  const start = Date.now();
+  for (;;) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx');
+      fs.writeSync(fd, `${process.pid}\n`);
+      fs.closeSync(fd);
+      return () => { try { fs.unlinkSync(lockPath); } catch { /* 已被接管 */ } };
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try {
+        const st = fs.statSync(lockPath);
+        if (Date.now() - st.mtimeMs > 30000) { try { fs.unlinkSync(lockPath); } catch {} continue; }
+      } catch { continue; }
+      if (Date.now() - start > timeoutMs) {
+        throw new Error(`shadow: 日志被其他进程占用（lock 超时 ${timeoutMs}ms）：${lockPath}`);
+      }
+      sleepSync(50);
+    }
+  }
+}
+
+/**
+ * 从已有日志尾部续链（AW-08）。
+ * 旧实现每个进程都从 GENESIS 起链 —— 同一个日志文件里第二次运行，
+ * 第一条记录的 prev 就与上一轮 head 不符，verify 必报断链。
+ * @returns {{prev:string, seq:number}}
+ */
+function tailState(logPath) {
+  if (!logPath || !fs.existsSync(logPath)) return { prev: GENESIS, seq: 0 };
+  const rows = readLog(logPath);
+  let prev = GENESIS;
+  let seq = 0;
+  for (const r of rows) {
+    if (r.__parseError) continue;      // 尾部半行（进程被杀）不参与续链
+    if (typeof r.seq === 'number' && r.seq > seq) seq = r.seq;
+    if (r.hash) prev = r.hash;
+  }
+  return { prev, seq };
+}
+
 /**
  * 复核整份日志的哈希链。
  * @returns {{valid:boolean, entries:number, brokenAt:number|null, reason:string|null,
@@ -84,21 +136,29 @@ function verifyLog(logPath) {
   let prev = GENESIS;
   let brokenAt = null;
   let reason = null;
+  let tailCorrupt = false;
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
-    if (r.__parseError) { brokenAt = i + 1; reason = 'JSON 解析失败'; break; }
+    if (r.__parseError) {
+      // 区分两种「不干净」：末尾半行 = 进程被杀时的截断（可解释、链本身没被动过）；
+      // 中间半行 = 无法用崩溃解释，按断链处理。
+      if (i === rows.length - 1) { tailCorrupt = true; break; }
+      brokenAt = i + 1; reason = 'JSON 解析失败（非末行）'; break;
+    }
     if (r.prev !== prev) { brokenAt = i + 1; reason = `prev 不匹配（期望 ${prev}，实际 ${r.prev || '(空)'}）`; break; }
     const h = computeHash(r);
     if (h !== r.hash) { brokenAt = i + 1; reason = 'hash 不匹配（内容被改过）'; break; }
     prev = r.hash;
   }
-  const last = rows[rows.length - 1] || null;
+  const good = rows.filter((r) => !r.__parseError);
+  const last = good[good.length - 1] || null;
   const sealed = !!last && last.kind === 'run_summary' && last.seal === true;
   return {
     valid: brokenAt === null,
     entries: rows.length,
     brokenAt,
     reason,
+    tailCorrupt,
     sealed,
     headHash: rows.length ? (last.hash || null) : null,
     runs: [...new Set(rows.filter((r) => r.run_id).map((r) => r.run_id))],
@@ -162,18 +222,38 @@ function createShadow(opts = {}) {
 
   if (shadowing && !logPath) throw new Error('shadow: logPath 必填（影子模式必须有可复核的日志）');
 
-  let seq = 0;
-  let prev = GENESIS;
+  // 续链 + 独占锁：两者都在「本进程第一次动这份日志」之前完成一次
+  const tail = shadowing ? tailState(logPath) : { prev: GENESIS, seq: 0 };
+  let seq = tail.seq;
+  let prev = tail.prev;
   let lastActionHash = null;
   let closed = false;
+  let releaseLock = null;
+  if (shadowing && logPath) {
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    releaseLock = acquireLock(`${logPath}.lock`);
+    // 拿到锁之后重读一次尾部：等锁期间别人可能刚写了几条
+    const t2 = tailState(logPath);
+    seq = t2.seq;
+    prev = t2.prev;
+    const onExit = () => { if (releaseLock) { releaseLock(); releaseLock = null; } };
+    process.once('exit', onExit);
+  }
+  const unlock = () => { if (releaseLock) { releaseLock(); releaseLock = null; } };
   const counts = { actions: 0, executed: 0, wouldDo: 0 };
 
   function append(rec) {
     if (!shadowing) return null;
     if (closed) throw new Error('shadow: 已 close()，不能再记录');
     if (logPath) {
-      fs.mkdirSync(path.dirname(logPath), { recursive: true });
-      fs.appendFileSync(logPath, JSON.stringify(rec) + '\n');
+      // 追加用 fd + fsync：崩溃时宁可少一条，也不要出现「内容已写、元数据未落」的半行
+      const fd = fs.openSync(logPath, 'a');
+      try {
+        fs.writeSync(fd, JSON.stringify(rec) + '\n');
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
     }
     return rec;
   }
@@ -242,7 +322,9 @@ function createShadow(opts = {}) {
     };
     const rec = { ...base, hash: computeHash(base) };
     prev = rec.hash;
-    return append(rec);
+    const written = append(rec);
+    unlock();                       // seal 写完 = 本次运行的手结束，链交给下一个进程
+    return written;
   }
 
   return {
@@ -255,7 +337,7 @@ function createShadow(opts = {}) {
     record,
     run,
     summary,
-    close() { closed = true; },
+    close() { closed = true; unlock(); },
   };
 }
 
@@ -290,6 +372,7 @@ function cli(argv = process.argv.slice(2)) {
     else {
       console.log(`${r.valid ? '✅' : '❌'} 链${r.valid ? '完整' : `断裂@第 ${r.brokenAt} 条（${r.reason}）`} · ${r.entries} 条 · seal=${r.sealed ? '有' : '缺'}`);
       console.log(`   runs: ${r.runs.join(', ') || '(无)'} · head: ${r.headHash || '(空)'}`);
+      if (r.tailCorrupt) console.log('   ⚠️ 末尾有半行记录：进程被杀时的截断，链本身未被动过（已按「尾部损坏」而非「断链」计）');
       if (r.valid && !r.sealed) console.log('   ⚠️ 缺 run_summary：可能是尾部被截断，或写入中途崩溃');
     }
     return r.valid ? 0 : 1;
