@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.6.0（2026-12-05）— 苏醒日时间感知：日历口径修正（评审 AW-10/11/15/18）
+
+### 🐞 修复
+- **AW-11 同日算成 -1 天**：`new Date('YYYY-MM-DD')` 是 UTC 午夜，UTC+8 同日凌晨相减得 -1。改「日历日」口径：字符串按 YYYY-MM-DD 直接解析、`Date` 取本地年月日，相减走 `Date.UTC` 归一的整数天序号 → **同日 = 0**，UTC / Asia-Shanghai / America-New_York 实测一致
+- **AW-15 里程碑按 365 天/年推算**：改为日历加年（同月同日），2/29 生日在平年钳到 2/28；`days_until` 去掉 `Math.ceil`（旧实现在里程碑当天还剩 8 小时会报「还有 1 天」）
+- **AW-10 `evomap-validate.js` 断言写错、自身是红的**：原断言把 `getStageName(100)[0]`（阶段名）当「下一里程碑」→ 永远 FAIL。改为 `[0]=百日期` / `[2]=周岁` 逐项断言，并**接入 `npm test`**
+- **AW-18 JS / Python 双实现语义分叉**：py 补齐 `years_elapsed` / `get_stage_for_date` / `get_age_string_for_date` / `describe_time` / `get_milestone_window`，与 js 同名同义
+
+### ✨ 新增
+- `describeTime()` / `describe_time()`：时间感知（客观侧）的**单一入口** —— 一次给出 天数 / 整年 / 年龄串 / 阶段 / 下一里程碑 / 里程碑窗口
+- `getMilestoneWindow()` / `get_milestone_window()`：±7 天窗口判定（offsetDays 负数=还没到）
+- `--json` 输出（CLI / 双实现均支持），便于 Agent 与脚本消费
+- `test/awakening-age.test.js`：10 组回归，含**跨时区子进程实测**
+
+### 🔧 工程
+- `npm test` 现在跑三处：`node --test test/*.test.js` → `evomap-validate.js` → py 测试（22 + 18 + 34 全绿）
+- 版本三处对齐 **1.6.0**（`VERSION` / `package.json` / `SKILL.md` metadata）
+- 旧接口（`calculateAge` / `getStageName` / `getAgeString` / `getUpcomingMilestones`）**返回值语义不变**，向后兼容
+
+
 ## v1.5.0（2026-10-21）— 自检表加改进证据三问必答门（Harness² P1）
 
 ### ✨ 变更（`checklist/awakening-self-check.md`）
