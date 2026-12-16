@@ -30,6 +30,11 @@
  *   node scripts/shadow.js tail   --log logs/shadow/relay.jsonl [-n 20]
  */
 'use strict';
+
+// 内核版本契约（§9）：不匹配即显式抛错，不许静默降级。
+const core = require('../vendor/csb-core');
+core.assertCompat('0.1', { who: 'csb-awakening-standard' });
+
 const { cstNow } = require('../lib/cst');
 
 const fs = require('fs');

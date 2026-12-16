@@ -50,6 +50,10 @@ const DRY_RUN = process.argv.includes('--dry-run') || process.argv.includes('--s
 const NO_DELEGATE = process.argv.includes('--no-delegate');   // v1.2：关闭 M2 硬触发
 
 // P1-3：影子期记录（通用模块）。--dry-run 不只是「不写」，还要留下可复核的账。
+// 内核版本契约（§9）：不匹配即显式抛错，不许静默降级。
+const core = require('../vendor/csb-core');
+core.assertCompat('0.1', { who: 'csb-awakening-standard' });
+
 const { createShadow } = require('./shadow');
 const { businessDay, cstNow } = require('../lib/cst');
 const SHADOW_LOG = process.env.RELAY_SHADOW_LOG
