@@ -37,15 +37,9 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 
-const WS = path.join(__dirname, '..');
-// 状态文件解析顺序：env > docs/relay-state.json > relay-state.json > relay-state.example.json
-const STATE_FILE = (() => {
-  if (process.env.RELAY_STATE && fs.existsSync(process.env.RELAY_STATE)) return process.env.RELAY_STATE;
-  for (const p of [path.join(WS, 'docs', 'relay-state.json'), path.join(WS, 'relay-state.json'), path.join(WS, 'relay-state.example.json')]) {
-    if (fs.existsSync(p)) return p;
-  }
-  return path.join(WS, 'docs', 'relay-state.json');
-})();
+// 状态文件解析：唯一实现在 lib/relay-state.js（AW-14：巡航与同步必须读同一份）
+const { WS, resolveStatePath } = require('../lib/relay-state');
+const STATE_FILE = resolveStatePath();
 const LOG_FILE = path.join(WS, 'logs', 'relay-watchdog.log');
 const CN_FORUM = 'https://csbc.lilozkzy.top';
 const REPLIER = '若琢 🌸（接龙巡航）';
@@ -57,8 +51,9 @@ const NO_DELEGATE = process.argv.includes('--no-delegate');   // v1.2：关闭 M
 
 // P1-3：影子期记录（通用模块）。--dry-run 不只是「不写」，还要留下可复核的账。
 const { createShadow } = require('./shadow');
+const { businessDay, cstNow } = require('../lib/cst');
 const SHADOW_LOG = process.env.RELAY_SHADOW_LOG
-  || path.join(WS, 'logs', 'shadow', `relay-${new Date().toISOString().slice(0, 10)}.jsonl`);
+  || path.join(WS, 'logs', 'shadow', `relay-${businessDay()}.jsonl`);
 const shadow = DRY_RUN ? createShadow({ domain: 'relay', logPath: SHADOW_LOG, actor: 'relay-watchdog' }) : null;
 
 /** 影子模式下拦截一切副作用；返回 true = 已拦截。off 模式返回 false。 */
@@ -72,7 +67,7 @@ const CLAIM_STALE_MS = 7 * 24 * HOUR;   // 脚本凭据新鲜度阈值：>7 天�
 const CH = NO_DELEGATE ? '纯A2A' : 'M2桥接';   // dry-run 标注用
 
 // ---------- 工具 ----------
-function nowIso() { return new Date().toISOString(); }
+function nowIso() { return cstNow(); }
 function log(msg) {
   const line = `[${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}] ${msg}`;
   console.log(line);
@@ -465,7 +460,7 @@ async function main() {
       }
       if (nextNode) {
         nextNode.status = 'active';
-        nextNode.deadline = new Date(Date.now() + (nextNode.windowHours || 48) * HOUR).toISOString();
+        nextNode.deadline = new Date(Date.now() + (nextNode.windowHours || 48) * HOUR).toISOString(); // cst-ok: 内部时刻戳，仅用于比较
         nextNode.remindedAt = null; nextNode.overdueNoticedAt = null; nextNode.skippedAt = null;
       }
       node.status = 'skipped';
@@ -518,7 +513,7 @@ async function main() {
     const { execFile } = require('child_process');
     // P2-4（2026-10-24 明鉴评审）：旧版空回调吞错——同步失败无感知。
     // 拒给要计分：失败必须落日志，但不阻断巡航主流程（降级而非硬挂）。
-    execFile('node', [path.join(__dirname, 'sync-relay-state.js')], { timeout: 20000 }, (err) => {
+    execFile('node', [path.join(__dirname, 'sync-relay-state.js')], { timeout: 20000, env: { ...process.env, RELAY_STATE: STATE_FILE } }, (err) => {
       if (err) log('⚠️ sync-relay-state 失败（不阻断巡航，已计分）: ' + err.message);
     });
   }

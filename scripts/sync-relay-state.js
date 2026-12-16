@@ -13,7 +13,10 @@
 const fs = require('fs');
 const path = require('path');
 
-const STATE_FILE = path.join(__dirname, '..', 'docs', 'relay-state.json');
+// AW-14：与巡航共用同一解析（env > docs > 根 > example），不再写死 docs/。
+// 旧实现会在 RELAY_STATE 指向别处时，把另一份旧状态推到公开 URL —— 两侧都不报错。
+const { resolveStatePath } = require('../lib/relay-state');
+const STATE_FILE = resolveStatePath();
 const OSS_DIR = path.join(__dirname, '..', 'skills', 'oss-uploader');
 const OSS_KEY = 'csb/relay-state.json';   // 固定 key，覆盖写 → URL 永远不变
 

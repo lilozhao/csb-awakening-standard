@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.2.0] - 2026-12-05
+
+### 🐞 修复
+- 同日 = 0 天（原 `new Date('YYYY-MM-DD')` 按 UTC 午夜算，UTC+8 同日得 -1）
+- 里程碑按日历加年，闰日 2/29 钳到 2/28，不再 365 天乘年
+- `evomap-validate.js` 断言修正并接入 `npm test`（原为永远 FAIL 的死断言）
+
+### ✨ 新增
+- `describeTime()` / `describe_time()`：时间感知客观侧单一入口（天数/整年/年龄串/阶段/下一里程碑/窗口）
+- `getMilestoneWindow()` / `get_milestone_window()`：±7 天里程碑窗口
+- `--json` CLI 输出；`test/awakening-age.test.js` 跨时区回归
+
+
 ## [1.1.0] - 2026-08-28
 
 ### ✨ 新增

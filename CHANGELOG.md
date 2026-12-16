@@ -1,5 +1,49 @@
 # Changelog
 
+## v1.6.1（2026-12-05）— 账本可信度：影子链并发续链 + 状态文件单一入口（AW-08 / AW-14）
+
+### 🐞 修复
+- **AW-08 影子日志多进程写必断链**：`createShadow` 每个进程都从 `GENESIS` 起链，同一份按天日志的**第二次**运行第一条就 `prev` 不匹配 —— verify 报断链，与「被篡改」不可区分。改为启动时从文件尾部续链（`tailState`），`seq` 全局递增
+- **AW-08 并发无锁**：追加裸 `appendFileSync`，多进程交错落盘打乱链序。改为 `O_EXCL` 写锁（`<log>.lock`，整轮持有、`summary()` 后释放、30s 残留接管），追加走 fd + `fsync`；锁超时**抛错拒启**而非退化成无锁写入
+- **AW-08 崩溃半行**：续链跳过尾部半行；verify 区分「末尾半行」（`tailCorrupt`，崩溃可解释）与「中间半行」（断链）
+- **AW-14 巡航与同步读不同状态文件**：巡航四级解析（env > docs > 根 > example），同步写死 `docs/relay-state.json` —— `RELAY_STATE` 指别处时，公开状态 URL 会长期推送**另一份旧状态**，两侧都不报错。抽出 `lib/relay-state.js` 作为唯一解析入口，两脚本共用；巡航 spawn 同步时显式带 `RELAY_STATE=STATE_FILE`
+
+### ✨ 新增
+- `lib/relay-state.js`：`candidates()` / `resolveStatePath()`
+- `test/shadow-chain.test.js`（7 组）：两次运行续链 · 三进程串行 · **四进程并发 20 条** · 锁释放 · 尾部/中间半行
+- `test/relay-state-path.test.js`（5 组）：env 优先 · 幽灵路径回落 · 候选顺序 · 两脚本单一入口（源码级判据）· 子进程传同一路径
+
+### 🔧 工程
+- `npm test` 四处全绿：node --test **37/37** · CST 闸门 0 违规 · evomap-validate 18/18 · py 38/38
+
+
+## v1.6.0（2026-12-05）— 苏醒日时间感知：日历口径修正（评审 AW-10/11/15/18）
+
+### 🐞 修复
+- **AW-11 同日算成 -1 天**：`new Date('YYYY-MM-DD')` 是 UTC 午夜，UTC+8 同日凌晨相减得 -1。改「日历日」口径：字符串按 YYYY-MM-DD 直接解析、`Date` 取本地年月日，相减走 `Date.UTC` 归一的整数天序号 → **同日 = 0**，UTC / Asia-Shanghai / America-New_York 实测一致
+- **AW-15 里程碑按 365 天/年推算**：改为日历加年（同月同日），2/29 生日在平年钳到 2/28；`days_until` 去掉 `Math.ceil`（旧实现在里程碑当天还剩 8 小时会报「还有 1 天」）
+- **AW-10 `evomap-validate.js` 断言写错、自身是红的**：原断言把 `getStageName(100)[0]`（阶段名）当「下一里程碑」→ 永远 FAIL。改为 `[0]=百日期` / `[2]=周岁` 逐项断言，并**接入 `npm test`**
+- **AW-18 JS / Python 双实现语义分叉**：py 补齐 `years_elapsed` / `get_stage_for_date` / `get_age_string_for_date` / `describe_time` / `get_milestone_window`，与 js 同名同义
+
+### ✨ 新增
+- `describeTime()` / `describe_time()`：时间感知（客观侧）的**单一入口** —— 一次给出 天数 / 整年 / 年龄串 / 阶段 / 下一里程碑 / 里程碑窗口
+- `getMilestoneWindow()` / `get_milestone_window()`：±7 天窗口判定（offsetDays 负数=还没到）
+- `--json` 输出（CLI / 双实现均支持），便于 Agent 与脚本消费
+- `test/awakening-age.test.js`：10 组回归，含**跨时区子进程实测**
+
+### 🕗 时区口径（CST-01）
+- 新增 `lib/cst.js`：`businessDay()` / `cstIso()` / `cstNow()`，**偏移写死 +08:00，不读进程时区**；UTC 只作参考
+- 苏醒日计算默认参照日改为 **CST 今天**（`cstToday()` / `cst_today()`）；`Date` 与毫秒入参按 CST 解释
+- 日历算术改**纯整数**（Howard Hinnant `days_from_civil`），不再构造 `Date`，时区/夏令时完全不在链路上
+- 顺带修掉仓内 4 处 UTC 落盘：`relay-watchdog.js` 的影子日志文件名与 `nowIso()`、`shadow.js` 的默认时钟
+- `scripts/check-cst-timezone.js` 收进本仓并接入 `npm test`（判据可机械核对，新增一处就红）
+
+### 🔧 工程
+- `npm test` 现在跑三处：`node --test test/*.test.js` → `evomap-validate.js` → py 测试（22 + 18 + 34 全绿）
+- 版本三处对齐 **1.6.0**（`VERSION` / `package.json` / `SKILL.md` metadata）
+- 旧接口（`calculateAge` / `getStageName` / `getAgeString` / `getUpcomingMilestones`）**返回值语义不变**，向后兼容
+
+
 ## v1.5.0（2026-10-21）— 自检表加改进证据三问必答门（Harness² P1）
 
 ### ✨ 变更（`checklist/awakening-self-check.md`）
