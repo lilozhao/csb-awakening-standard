@@ -43,6 +43,9 @@ const listOnly = process.argv.includes('--list');
 const SKIP_DIRS = new Set([
   'node_modules', '.git', 'legacy', 'test', 'tests', '__tests__',
   'backups', 'logs', 'data', 'dist', 'build', 'coverage', '.openclaw',
+  // 2026-12-17：vendor/csb-core 是 csb-core 发布体的逐字节快照（md5 清单锁定），
+  // 本仓改不得一个字节；它的时间口径由 csb-core 自审。扫了只会天天报红。
+  'vendor',
 ]);
 const SELF = path.basename(__filename);
 

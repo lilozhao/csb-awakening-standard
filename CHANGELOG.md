@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.6.2（2026-12-17）— vendor 快照升 74c2a95（便携快照门禁）
+
+### ✨ 新增
+- `vendor/csb-core/` 快照由 `7d77be9` 升到 **`74c2a95`**：新增 `snapshot-manifest.json`（发布体 41 文件 md5）、`scripts/verify-snapshot.js`、`scripts/gen-snapshot-manifest.js`、`test/snapshot-manifest.js`
+  - 任何宿主仓 `node vendor/csb-core/scripts/verify-snapshot.js` 即可自证「这份快照是官方发布体」（缺失/多出/改一字节皆红）
+
+### 🔧 工程
+- `scripts/check-cst-timezone.js` 跳过 `vendor/`：快照逐字节锁定、本仓不得改，扫了必假红（`gen-snapshot-manifest.js` 的 `generatedAt` 用 `toISOString()`，属 csb-core 上游自审范围）
+- `npm test` 全绿：node --test **37/37** · CST 闸门 0 违规 · evomap 18/18 · py 38/38
+- `verify-snapshot.js` → ✅ PASS；工作区 `cst-drift-gate` 6/6 一致（无漂移）
+
+
 ## v1.6.1（2026-12-05）— 账本可信度：影子链并发续链 + 状态文件单一入口（AW-08 / AW-14）
 
 ### 🐞 修复
